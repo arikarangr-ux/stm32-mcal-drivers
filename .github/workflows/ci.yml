@@ -14,11 +14,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Unit tests against RAM-backed registers
         run: make test CC=${{ matrix.compiler }}
-      - name: Unit tests under AddressSanitizer / UBSan
-        run: |
-          ${{ matrix.compiler }} -std=c99 -g -fsanitize=address,undefined \
-            -Iinclude -Iconfig src/*.c tests/test_drivers.c -o asan_tests
-          ./asan_tests
+      - name: AddressSanitizer / UBSan at -O0
+        run: make sanitize SAN_OPT=-O0 CC=${{ matrix.compiler }}
+      - name: AddressSanitizer / UBSan at -O2
+        run: make sanitize SAN_OPT=-O2 CC=${{ matrix.compiler }}
 
   cortex-m4-build:
     runs-on: ubuntu-latest
