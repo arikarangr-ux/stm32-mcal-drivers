@@ -4,17 +4,21 @@
  */
 #include "Uart.h"
 #include "Det.h"
+#include "Reg_Access.h"
 
 #if ((UART_TX_BUFFER_SIZE & (UART_TX_BUFFER_SIZE - 1u)) != 0u) || \
     ((UART_RX_BUFFER_SIZE & (UART_RX_BUFFER_SIZE - 1u)) != 0u)
 #error "UART buffer sizes must be powers of two"
 #endif
 
+/* The buffers are volatile as well as the indices: a compiler may move an
+ * ordinary store past a volatile one, and the ISR must never see a new head
+ * before the byte it points at. */
 typedef struct {
-    uint8           tx[UART_TX_BUFFER_SIZE];
+    volatile uint8  tx[UART_TX_BUFFER_SIZE];
     volatile uint16 txHead;   /* written by Uart_Write  */
     volatile uint16 txTail;   /* written by ISR         */
-    uint8           rx[UART_RX_BUFFER_SIZE];
+    volatile uint8  rx[UART_RX_BUFFER_SIZE];
     volatile uint16 rxHead;   /* written by ISR         */
     volatile uint16 rxTail;   /* written by Uart_Read   */
     Uart_ErrorCountersType errors;
@@ -76,10 +80,10 @@ void Uart_Init(const Uart_ConfigType *config)
         st->errors.parityErrors  = 0u;
         st->errors.rxDropped     = 0u;
 
-        regs->CR1 = 0u;  /* disable while configuring */
-        regs->BRR = Uart_CalcBrr(cfg->pclkHz, cfg->baudRate);
-        regs->CR2 = (regs->CR2 & ~USART_CR2_STOP_MASK) |
-                    ((uint32)cfg->stopBits << USART_CR2_STOP_POS);
+        REG_WRITE(regs->CR1, 0u);  /* disable while configuring */
+        REG_WRITE(regs->BRR, Uart_CalcBrr(cfg->pclkHz, cfg->baudRate));
+        REG_WRITE(regs->CR2, (REG_READ(regs->CR2) & ~USART_CR2_STOP_MASK) |
+                             ((uint32)cfg->stopBits << USART_CR2_STOP_POS));
 
         uint32 cr1 = USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE;
         if (cfg->parity != UART_PARITY_NONE) {
@@ -89,7 +93,7 @@ void Uart_Init(const Uart_ConfigType *config)
                 cr1 |= (1u << 9); /* PS */
             }
         }
-        regs->CR1 = cr1 | USART_CR1_UE;
+        REG_WRITE(regs->CR1, cr1 | USART_CR1_UE);
     }
 
     uart_config = config;
@@ -99,7 +103,7 @@ void Uart_DeInit(void)
 {
     if (uart_config != NULL_PTR) {
         for (uint8 ch = 0u; ch < uart_config->numChannels; ch++) {
-            uart_config->channels[ch].regs->CR1 = 0u;
+            REG_WRITE(uart_config->channels[ch].regs->CR1, 0u);
         }
     }
     uart_config = NULL_PTR;
@@ -130,7 +134,8 @@ uint16 Uart_Write(uint8 channel, const uint8 *data, uint16 length)
 
     if (written > 0u) {
         /* The ISR feeds DR while TXE is set and the ring is non-empty. */
-        uart_config->channels[channel].regs->CR1 |= USART_CR1_TXEIE;
+        USART_TypeDef *regs = uart_config->channels[channel].regs;
+        REG_WRITE(regs->CR1, REG_READ(regs->CR1) | USART_CR1_TXEIE);
     }
     return written;
 }
@@ -164,11 +169,11 @@ void Uart_IrqHandler(uint8 channel)
 
     USART_TypeDef         *regs = uart_config->channels[channel].regs;
     Uart_ChannelStateType *st   = &uart_state[channel];
-    uint32 sr = regs->SR;
+    uint32 sr = REG_READ(regs->SR);
 
     /* RX path. Reading SR then DR also clears ORE/FE/PE on STM32F4. */
     if ((sr & (USART_SR_RXNE | USART_SR_ORE)) != 0u) {
-        uint8 byte = (uint8)(regs->DR & 0xFFu);
+        uint8 byte = (uint8)(REG_READ(regs->DR) & 0xFFu);
 
         if ((sr & USART_SR_ORE) != 0u) { st->errors.overrunErrors++; }
         if ((sr & USART_SR_FE) != 0u)  { st->errors.framingErrors++; }
@@ -186,13 +191,13 @@ void Uart_IrqHandler(uint8 channel)
     }
 
     /* TX path. */
-    if ((regs->CR1 & USART_CR1_TXEIE) != 0u && (sr & USART_SR_TXE) != 0u) {
+    if ((REG_READ(regs->CR1) & USART_CR1_TXEIE) != 0u && (sr & USART_SR_TXE) != 0u) {
         if (st->txTail != st->txHead) {
-            regs->DR   = st->tx[st->txTail];
+            REG_WRITE(regs->DR, st->tx[st->txTail]);
             st->txTail = (uint16)((st->txTail + 1u) & (UART_TX_BUFFER_SIZE - 1u));
         }
         if (st->txTail == st->txHead) {
-            regs->CR1 &= ~USART_CR1_TXEIE; /* nothing left to send */
+            REG_WRITE(regs->CR1, REG_READ(regs->CR1) & ~USART_CR1_TXEIE); /* nothing left to send */
         }
     }
 }

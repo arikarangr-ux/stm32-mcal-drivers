@@ -26,18 +26,21 @@ The drivers never use hard-coded peripheral addresses. They take register pointe
 
 ```
 include/Stm32f4_Regs.h   Register layouts and bit definitions (RM0090)
+include/Reg_Access.h     Register access macros (plain volatile, or test hooks)
 include/Uart.h, Adc.h    Driver APIs, service IDs, error codes
 src/Uart.c, Adc.c, Det.c Drivers
 config/Mcal_Cfg.c        Board config: real base addresses, baud rate, channels
 app/main.c               Example: read a potentiometer, print mV over UART
-tests/test_drivers.c     55 host checks against fake registers
+tests/test_drivers.c     58 host checks against fake registers
+tests/test_uart_model.c  30 checks against a USART model with read side effects
 ```
 
 ## Build
 
 ```sh
-make test   # host unit tests (gcc or clang)
-make arm    # cross-compile for Cortex-M4F with arm-none-eabi-gcc
+make test       # host unit tests (gcc or clang)
+make sanitize   # the same tests under ASan and UBSan at -O2
+make arm        # cross-compile for Cortex-M4F with arm-none-eabi-gcc
 ```
 
 ```text
@@ -45,11 +48,21 @@ make arm    # cross-compile for Cortex-M4F with arm-none-eabi-gcc
     332       0       4     336     150 build/arm/Adc.o
      88       0       8      96      60 build/arm/Det.o
      48       0       0      48      30 build/arm/Mcal_Cfg.o
-    906       0     308    1214     4be build/arm/Uart.o
+    910       0     308    1218     4c2 build/arm/Uart.o
     246       0       0     246      f6 build/arm/main.o
 ```
 
-CI runs the host tests with GCC and Clang (`-Wall -Wextra -Wpedantic -Wconversion -Werror`), under AddressSanitizer and UBSan, and cross-compiles everything for Cortex-M4F.
+CI runs the host tests with GCC and Clang (`-Wall -Wextra -Wpedantic -Wconversion -Werror`), under AddressSanitizer and UBSan at `-O0` and `-O2`, and cross-compiles everything for Cortex-M4F.
+
+## What plain RAM cannot test
+
+RAM registers have no side effects, so they cannot show a wrong error-clear sequence. `tests/test_uart_model.c` builds the same `Uart.c` with `REG_ACCESS_HOOKS`, which routes each register access through a small USART model:
+
+- `ORE`, `FE` and `PE` clear only after SR is read and then DR is read
+- an overrun can land between those two reads and must still be counted
+- a byte or an interrupt can be placed at an exact register access, including inside `Uart_Write()`
+
+On the target the macros are plain volatile accesses. The model covers ordering at register accesses, not every instruction, and it does not replace a run on the board.
 
 ## Example test
 

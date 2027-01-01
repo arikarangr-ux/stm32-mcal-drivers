@@ -172,6 +172,53 @@ static void test_uart_rx_overflow_counted(void)
     CHECK(Uart_GetErrorCounters(0u).rxDropped == 70u - (UART_RX_BUFFER_SIZE - 1u));
 }
 
+/* Fill and empty the TX ring from every start index, so each run of bytes
+ * crosses the wrap point somewhere different. */
+static void test_uart_tx_ring_wraps_at_every_index(void)
+{
+    reset_all();
+    Uart_Init(&uartCfg);
+    int mismatches = 0;
+    uint8 next = 0u;
+    for (uint32 start = 0u; start < UART_TX_BUFFER_SIZE; start++) {
+        uint8 block[UART_TX_BUFFER_SIZE];
+        for (uint32 i = 0u; i < UART_TX_BUFFER_SIZE; i++) {
+            block[i] = (uint8)(next + i);
+        }
+        /* Exactly full: one slot stays free, so the last byte is refused. */
+        if (Uart_Write(0u, block, UART_TX_BUFFER_SIZE) != UART_TX_BUFFER_SIZE - 1u) { mismatches++; }
+        if (Uart_TxPending(0u) != UART_TX_BUFFER_SIZE - 1u) { mismatches++; }
+        for (uint32 i = 0u; i < UART_TX_BUFFER_SIZE - 1u; i++) {
+            if (hw_drain_one() != (int)(uint8)(next + i)) { mismatches++; }
+        }
+        if (Uart_TxPending(0u) != 0u || hw_drain_one() != -1) { mismatches++; }
+        next = (uint8)(next + UART_TX_BUFFER_SIZE - 1u);
+    }
+    CHECK(mismatches == 0);
+}
+
+static void test_uart_rx_ring_wraps_at_every_index(void)
+{
+    reset_all();
+    Uart_Init(&uartCfg);
+    int mismatches = 0;
+    uint8 next = 0u;
+    for (uint32 start = 0u; start < UART_RX_BUFFER_SIZE; start++) {
+        uint8 block[UART_RX_BUFFER_SIZE];
+        for (uint32 i = 0u; i < UART_RX_BUFFER_SIZE - 1u; i++) {
+            hw_receive((uint8)(next + i), 0u);
+        }
+        if (Uart_Read(0u, block, UART_RX_BUFFER_SIZE) != UART_RX_BUFFER_SIZE - 1u) { mismatches++; }
+        for (uint32 i = 0u; i < UART_RX_BUFFER_SIZE - 1u; i++) {
+            if (block[i] != (uint8)(next + i)) { mismatches++; }
+        }
+        if (Uart_Read(0u, block, UART_RX_BUFFER_SIZE) != 0u) { mismatches++; }
+        next = (uint8)(next + UART_RX_BUFFER_SIZE - 1u);
+    }
+    CHECK(mismatches == 0);
+    CHECK(Uart_GetErrorCounters(0u).rxDropped == 0u);
+}
+
 static void test_uart_det_errors(void)
 {
     reset_all();
@@ -256,6 +303,8 @@ int main(void)
     test_uart_receive_and_read();
     test_uart_rx_errors_counted_and_bad_bytes_dropped();
     test_uart_rx_overflow_counted();
+    test_uart_tx_ring_wraps_at_every_index();
+    test_uart_rx_ring_wraps_at_every_index();
     test_uart_det_errors();
     test_adc_init_sets_resolution_and_sample_times();
     test_adc_read_selects_channel_and_starts();
